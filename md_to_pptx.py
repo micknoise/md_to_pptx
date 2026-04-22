@@ -276,37 +276,45 @@ CONTENT_H    = SLIDE_H - CONTENT_TOP - Inches(0.3)
 # ── Inline-markdown parser ────────────────────────────────────────────────────
 
 _INLINE_RE = re.compile(
-    r'\*\*([^*]+)\*\*'          # **bold**
-    r'|\*([^*]+)\*'             # *italic*
-    r'|\[([^\]]+)\]\([^\)]+\)'  # [text](url) → text only
+    r'\*\*([^*]+)\*\*'                  # **bold**
+    r'|\*([^*]+)\*'                     # *italic*
+    r'|\[([^\]]+)\]\(([^\)]+)\)'       # [display text](url)
 )
 
-def parse_inline(text: str) -> list[tuple[str, bool, bool]]:
+def parse_inline(text: str) -> list[tuple[str, bool, bool, str | None]]:
     """
-    Return a list of (text, bold, italic) tuples for a line of markdown.
-    Links are reduced to their display text.
+    Parse inline markdown and return a list of
+    (text, bold, italic, url) tuples.
+
+    - ``bold`` and ``italic`` are True when the span was wrapped in
+      ``**`` or ``*`` respectively.
+    - ``url`` is the raw URL string for ``[text](url)`` spans, or
+      ``None`` for all other run types.  Callers should set
+      ``run.hyperlink.address = url`` when url is not None.
+    - Nesting (e.g. ``[**text**](url)``) is not supported; inner
+      markers appear as literal characters inside the matched span.
     """
     runs = []
     pos = 0
     for m in _INLINE_RE.finditer(text):
         # plain text before this match
         if m.start() > pos:
-            runs.append((text[pos:m.start()], False, False))
+            runs.append((text[pos:m.start()], False, False, None))
         if m.group(1) is not None:          # **bold**
-            runs.append((m.group(1), True, False))
+            runs.append((m.group(1), True, False, None))
         elif m.group(2) is not None:        # *italic*
-            runs.append((m.group(2), False, True))
-        elif m.group(3) is not None:        # [link text](url)
-            runs.append((m.group(3), False, False))
+            runs.append((m.group(2), False, True, None))
+        elif m.group(3) is not None:        # [display](url)
+            runs.append((m.group(3), False, False, m.group(4)))
         pos = m.end()
     if pos < len(text):
-        runs.append((text[pos:], False, False))
-    return runs or [(text, False, False)]
+        runs.append((text[pos:], False, False, None))
+    return runs or [(text, False, False, None)]
 
 
 def strip_inline(text: str) -> str:
     """Return plain text with all markdown formatting removed."""
-    return "".join(t for t, _, _ in parse_inline(text))
+    return "".join(t for t, _, _, _ in parse_inline(text))
 
 
 # ── Text-frame helpers ────────────────────────────────────────────────────────
@@ -355,10 +363,12 @@ def add_paragraph_with_inline(tf, text: str, size_pt: float,
             pPr.set("marL", str(int(indent_level * 342900)))
 
     runs = parse_inline(text)
-    for (t, b, i) in runs:
+    for (t, b, i, url) in runs:
         run = para.add_run()
         run.text = t
         _set_run_font(run, size_pt, b or bold_override, i, colour)
+        if url:
+            run.hyperlink.address = url
 
     return para
 
@@ -544,7 +554,7 @@ def add_table_to_slide(slide, rows: list[str],
             tf.word_wrap = True
             p = tf.paragraphs[0]
             runs_data = parse_inline(cell_text)
-            for (t, b, i) in runs_data:
+            for (t, b, i, url) in runs_data:
                 run = p.add_run()
                 run.text = t
                 run.font.name   = FONT_BODY
@@ -552,6 +562,8 @@ def add_table_to_slide(slide, rows: list[str],
                 run.font.bold   = (ri == 0) or b
                 run.font.italic = i
                 run.font.color.rgb = C_TABLE_HDR_TXT if ri == 0 else C_BODY
+                if url:
+                    run.hyperlink.address = url
 
     return top + height
 
@@ -722,7 +734,7 @@ def build_pptx(slides: list[dict]) -> Presentation:
         etree.SubElement(pPr, qn("a:buNone"))
 
         runs_data = parse_inline(title_text)
-        for (t, b, i) in runs_data:
+        for (t, b, i, url) in runs_data:
             r = title_para.add_run()
             r.text = t
             r.font.name   = FONT_TITLE
@@ -730,6 +742,8 @@ def build_pptx(slides: list[dict]) -> Presentation:
             r.font.bold   = True
             r.font.italic = i
             r.font.color.rgb = C_TITLE
+            if url:
+                r.hyperlink.address = url
 
         # thin rule beneath title
         rule_top = Inches(0.35) + TITLE_H - Inches(0.1)
